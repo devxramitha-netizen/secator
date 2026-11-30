@@ -1170,6 +1170,30 @@ class TestRunRunner(unittest.TestCase):
 		self.assertEqual(handback._context.get('tool_call_id'), 'tc-9')
 		self.assertIn('SQLi confirmed', handback.content)
 
+	@patch('secator.ai.tools._runner.TemplateLoader')
+	@patch('secator.ai.tools._runner.Task')
+	@patch('secator.ai.tools._runner._build_hooks_from_context')
+	def test_subagent_that_raises_still_hands_back(self, mock_build_hooks, mock_task_cls, _tpl):
+		"""A subagent run that raises mid-way still hands back what it found and the error."""
+		mock_build_hooks.return_value = {}
+		vuln = Vulnerability(name='SQLi', matched_at='http://t/login', severity='high', _source='child')
+
+		def sub_out():
+			yield vuln
+			raise RuntimeError('worker lost')
+		mock_runner = MagicMock(); mock_runner.id = 'r1'; mock_runner.reports_folder = None  # noqa: E702
+		mock_runner.__iter__.return_value = sub_out(); mock_task_cls.return_value = mock_runner  # noqa: E702
+		ctx = ActionContext(targets=['t'], model='m', context={'workspace_id': 'ws1'})
+		with patch('secator.ai.tools._runner._gather_subagent_evidence', return_value=""):
+			results = list(_run_runner({'action': 'task', 'name': 'ai', 'targets': ['t'],
+										'tool_call_id': 'tc-1'}, ctx, 'task'))
+		self.assertIn(vuln, results)
+		handback = results[-1]
+		self.assertEqual(handback.ai_type, 'response')
+		self.assertEqual(handback._context.get('tool_call_id'), 'tc-1')
+		self.assertIn('SQLi', handback.content)
+		self.assertIn('worker lost', handback.content)
+
 
 
 @unittest.skipUnless(ADDONS_ENABLED['ai'], 'ai addon not installed')
@@ -2094,8 +2118,8 @@ class TestSubagentFanoutCap(unittest.TestCase):
 		runner = self._mock_task(mock_task_cls)
 		runner.__iter__.side_effect = RuntimeError('crashed mid-run')
 		run_context = {}
-		with self.assertRaises(RuntimeError):
-			self._spawn_with_cap(run_context)
+		results = self._spawn_with_cap(run_context)
+		self.assertIn('crashed mid-run', results[-1].content)  # handed back, not raised
 		self.assertEqual(run_context['ai_subagent_count'], 1)
 
 	def test_dry_run_spawn_releases_its_slot(self):

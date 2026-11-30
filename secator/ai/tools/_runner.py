@@ -606,30 +606,55 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		# it persisted and hand the parent ONE clean summary as the run_task tool_result —
 		# instead of the raw, fragmented output stream it used to receive.
 		last_response = ""
+		stop_reason = ""
 		persisted = []
+		found = []
+		errors = []
 		usage = {"tokens": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0}
-		for out in runner:
-			if isinstance(out, Ai):
-				# Each LLM call of the subagent is one `response` item carrying that call's
-				# usage: their sum is the subagent's usage. (Its runner context can't be read
-				# for this: the task it runs works on a copy of it.)
-				if out.ai_type == "response":
-					_add_call_usage(usage, out.extra_data)
-				# The subagent's conversation lives under its OWN session (its transcript,
-				# shown in the drill-in view and streamed there by its own display hook).
-				# Do NOT bubble those individual messages up to the parent: re-yielding them
-				# makes the parent re-render the whole transcript (its items aren't _uuid-
-				# deduped like findings) and pollutes the parent's stream/store. The parent
-				# gets ONE clean summary — the handback below. Capture what we need first.
-				if out.ai_type == "response" and (out.content or "").strip():
-					last_response = out.content
-				elif out.ai_type in _PERSIST_AI_TYPES:
-					persisted.append(out.ai_type)
-				continue
-			# Only real findings bubble up to the parent (FINDING_TYPES includes `ai`, already
-			# handled above). Execution plumbing/notes stay in the subagent's own transcript.
-			if isinstance(out, tuple(FINDING_TYPES)):
-				yield out
+		try:
+			for out in runner:
+				if isinstance(out, Ai):
+					# Each LLM call of the subagent is one `response` item carrying that call's
+					# usage: their sum is the subagent's usage. (Its runner context can't be read
+					# for this: the task it runs works on a copy of it.)
+					if out.ai_type == "response":
+						_add_call_usage(usage, out.extra_data)
+					# The subagent's conversation lives under its OWN session (its transcript,
+					# shown in the drill-in view and streamed there by its own display hook).
+					# Do NOT bubble those individual messages up to the parent: re-yielding them
+					# makes the parent re-render the whole transcript (its items aren't _uuid-
+					# deduped like findings) and pollutes the parent's stream/store. The parent
+					# gets ONE clean summary — the handback below. Capture what we need first.
+					if out.ai_type == "response" and (out.content or "").strip():
+						last_response = out.content
+					elif out.ai_type == "stopped" and (out.content or "").strip():
+						# A subagent ends its run with `stop`, its summary in `reason` (the
+						# turn's own `response` is usually empty).
+						stop_reason = out.content
+					elif out.ai_type in _PERSIST_AI_TYPES:
+						persisted.append(out.ai_type)
+					continue
+				if isinstance(out, Error):
+					errors.append(out.message)
+				# Only real findings bubble up to the parent (FINDING_TYPES includes `ai`, already
+				# handled above). Execution plumbing/notes stay in the subagent's own transcript.
+				if isinstance(out, tuple(FINDING_TYPES)):
+					found.append(out)
+					yield out
+		except Exception as e:  # noqa: BLE001 - a failed subagent still hands back what it did
+			errors.append(f"{type(e).__name__}: {e}")
+		verdict = (stop_reason or last_response).strip()
+		if not verdict:
+			# No summary from the model (it hit its turn cap, failed, or ended silently):
+			# hand back what it produced, so the parent never gets an empty result.
+			verdict = "(subagent ended without a summary)"
+			if found:
+				verdict += " Findings: " + "; ".join(f"{f._type} {f}" for f in found[:10])
+				if len(found) > 10:
+					verdict += f" (+{len(found) - 10} more)"
+				verdict += "."
+			if errors:
+				verdict += f" Last errors: {' | '.join(errors[-3:])}"
 		if persisted:
 			# Collapse repeated action types to counted uniques so a subagent that
 			# made N calls of one type reads "mark_vuln_false_positive ×N" instead of
@@ -639,7 +664,7 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 			note = f" Persisted: {summary}."
 		else:
 			note = " Persisted: NOTHING (subagent made no add_finding/mark_vuln_* call)."
-		handback = (last_response.strip() or "(subagent produced no summary)") + "\n[subagent handback]" + note
+		handback = verdict + "\n[subagent handback]" + note
 		# Stamped for the PARENT conversation (card_context strips the subagent marker) and
 		# with THIS run_task's tool_call_id so it becomes the tool_result the parent reads.
 		# Carries the subagent session id (mark THIS subagent's row done — parallel subagents
