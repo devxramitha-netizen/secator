@@ -659,7 +659,8 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 			if errors:
 				data.append("Last errors: " + " | ".join(errors[-3:]))
 			if data:
-				verdict += "\n<workspace_data>\n" + "\n".join(data) + "\n</workspace_data>"
+				fenced = "\n".join(data).replace("</workspace_data>", "</ workspace_data>")  # can't close the fence
+				verdict += "\n<workspace_data>\n" + fenced + "\n</workspace_data>"
 		if persisted:
 			# Collapse repeated action types to counted uniques so a subagent that
 			# made N calls of one type reads "mark_vuln_false_positive ×N" instead of
