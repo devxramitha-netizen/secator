@@ -611,6 +611,7 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		found = []  # the first findings it produced, as text
 		found_count = 0
 		errors = []
+		crash = ""
 		usage = {"tokens": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0}
 		try:
 			for out in runner:
@@ -645,7 +646,8 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 						found.append(f"{out._type} {out}")
 					yield out
 		except Exception as e:  # noqa: BLE001 - a failed subagent still hands back what it did
-			errors.append(f"{type(e).__name__}: {e}"[:300])
+			crash = f"{type(e).__name__}: {e}"[:300]
+			errors.append(crash)
 		verdict = stop_reason.strip()
 		if not verdict or verdict == "completed":  # "completed": `stop` called with no reason
 			# No `stop` summary (turn cap, model error, ended without stop): hand back its last
@@ -661,6 +663,9 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 			if data:
 				fenced = "\n".join(data).replace("</workspace_data>", "</ workspace_data>")  # can't close the fence
 				verdict += "\n<workspace_data>\n" + fenced + "\n</workspace_data>"
+		elif crash:  # the run failed after its summary (e.g. while finalizing): say so
+			crash = crash.replace("</workspace_data>", "</ workspace_data>")
+			verdict += f"\n<workspace_data>\nThe run then failed: {crash}\n</workspace_data>"
 		if persisted:
 			# Collapse repeated action types to counted uniques so a subagent that
 			# made N calls of one type reads "mark_vuln_false_positive ×N" instead of
