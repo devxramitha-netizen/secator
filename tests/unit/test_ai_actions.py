@@ -1174,11 +1174,13 @@ class TestRunRunner(unittest.TestCase):
 	@patch('secator.ai.tools._runner.Task')
 	@patch('secator.ai.tools._runner._build_hooks_from_context')
 	def test_subagent_that_raises_still_hands_back(self, mock_build_hooks, mock_task_cls, _tpl):
-		"""A subagent run that raises mid-way still hands back what it found and the error."""
+		"""A subagent run that raises mid-way, after some text, still hands back that text,
+		what it found and the error."""
 		mock_build_hooks.return_value = {}
 		vuln = Vulnerability(name='SQLi', matched_at='http://t/login', severity='high', _source='child')
 
 		def sub_out():
+			yield Ai(content="checking the login form", ai_type="response")
 			yield vuln
 			raise RuntimeError('worker lost')
 		mock_runner = MagicMock(); mock_runner.id = 'r1'; mock_runner.reports_folder = None  # noqa: E702
@@ -1191,8 +1193,10 @@ class TestRunRunner(unittest.TestCase):
 		handback = results[-1]
 		self.assertEqual(handback.ai_type, 'response')
 		self.assertEqual(handback._context.get('tool_call_id'), 'tc-1')
-		self.assertIn('SQLi', handback.content)
-		self.assertIn('worker lost', handback.content)
+		self.assertIn('checking the login form', handback.content)  # its last reply
+		self.assertIn('SQLi', handback.content)                     # what it found
+		self.assertIn('worker lost', handback.content)              # and why it ended
+		self.assertIn('<workspace_data>', handback.content)          # fenced as data
 
 
 

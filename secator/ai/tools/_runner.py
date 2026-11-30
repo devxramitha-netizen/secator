@@ -608,7 +608,8 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 		last_response = ""
 		stop_reason = ""
 		persisted = []
-		found = []
+		found = []  # the first findings it produced, as text
+		found_count = 0
 		errors = []
 		usage = {"tokens": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0}
 		try:
@@ -635,26 +636,30 @@ def _run_runner_steps(action: Dict, ctx: ActionContext, runner_type: str, spawn:
 						persisted.append(out.ai_type)
 					continue
 				if isinstance(out, Error):
-					errors.append(out.message)
+					errors.append(str(out.message)[:300])
 				# Only real findings bubble up to the parent (FINDING_TYPES includes `ai`, already
 				# handled above). Execution plumbing/notes stay in the subagent's own transcript.
 				if isinstance(out, tuple(FINDING_TYPES)):
-					found.append(out)
+					found_count += 1
+					if len(found) < 10:
+						found.append(f"{out._type} {out}")
 					yield out
 		except Exception as e:  # noqa: BLE001 - a failed subagent still hands back what it did
-			errors.append(f"{type(e).__name__}: {e}")
-		verdict = (stop_reason or last_response).strip()
-		if not verdict:
-			# No summary from the model (it hit its turn cap, failed, or ended silently):
-			# hand back what it produced, so the parent never gets an empty result.
-			verdict = "(subagent ended without a summary)"
-			if found:
-				verdict += " Findings: " + "; ".join(f"{f._type} {f}" for f in found[:10])
-				if len(found) > 10:
-					verdict += f" (+{len(found) - 10} more)"
-				verdict += "."
+			errors.append(f"{type(e).__name__}: {e}"[:300])
+		verdict = stop_reason.strip()
+		if not verdict or verdict == "completed":  # "completed": `stop` called with no reason
+			# No `stop` summary (turn cap, model error, ended without stop): hand back its last
+			# reply and what it produced, so the parent never gets an empty or stale result.
+			# Findings and errors carry target-derived text: fence them as data.
+			verdict = last_response.strip() or "(subagent ended without a summary)"
+			data = []
+			if found_count:
+				more = f" (+{found_count - len(found)} more)" if found_count > len(found) else ""
+				data.append(f"Produced {found_count} finding(s): " + "; ".join(found) + more)
 			if errors:
-				verdict += f" Last errors: {' | '.join(errors[-3:])}"
+				data.append("Last errors: " + " | ".join(errors[-3:]))
+			if data:
+				verdict += "\n<workspace_data>\n" + "\n".join(data) + "\n</workspace_data>"
 		if persisted:
 			# Collapse repeated action types to counted uniques so a subagent that
 			# made N calls of one type reads "mark_vuln_false_positive ×N" instead of
